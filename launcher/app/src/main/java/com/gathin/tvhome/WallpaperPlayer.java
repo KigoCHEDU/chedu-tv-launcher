@@ -62,6 +62,32 @@ final class WallpaperPlayer {
     private LocalDate sunDay;
     private int[] sun;
 
+    /** Told each time the picture changes. */
+    private Runnable onChange;
+
+    void onChange(Runnable r) {
+        onChange = r;
+        changed();
+    }
+
+    private void changed() {
+        if (onChange != null) image.post(onChange);
+    }
+
+    /** Made beside each decode: the picture on screen is a hardware bitmap, which cannot be drawn into another. */
+    private volatile Bitmap decodedThumb;
+    private Bitmap thumb;
+
+    /** The picture on screen, Frost.W by Frost.H, or null. */
+    Bitmap thumb() {
+        return image.getParent() == null ? null : thumb;
+    }
+
+    /** Something opaque is drawn over the whole wallpaper: skip drawing it. */
+    void setCovered(boolean covered) {
+        image.setVisibility(covered ? View.INVISIBLE : View.VISIBLE);
+    }
+
     WallpaperPlayer(Context context, FrameLayout root, Config config) {
         this.root = root;
         backgroundColor = config.backgroundColor;
@@ -272,6 +298,8 @@ final class WallpaperPlayer {
         // The wallpaper covers the whole root; avoid drawing the fallback colour under it.
         root.setBackground(null);
         image.setImageBitmap(bitmap);
+        thumb = decodedThumb;
+        changed();
         if (old != null && old != bitmap) image.postDelayed(old::recycle, 500);
     }
 
@@ -297,6 +325,7 @@ final class WallpaperPlayer {
             Bitmap decoded = BitmapFactory.decodeFile(file.getPath(), options);
             if (decoded == null) return null;
             if (dimColor != 0) new Canvas(decoded).drawColor(dimColor);
+            decodedThumb = Frost.of(decoded);
             // One copy in GPU memory instead of a software bitmap plus its texture; the decode stays off the UI
             // thread for rotations, and Home's return no longer uploads 4-8 MB to the GPU.
             Bitmap gpu = decoded.copy(Bitmap.Config.HARDWARE, false);

@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="app_name">Home</string>
+    <string name="app_name">CHEDU TV Launcher</string>
     <string name="inputs">Inputs</string>
     <string name="wifi">Wi-Fi</string>
     <string name="settings">Settings</string>
@@ -47,7 +47,7 @@
     <string name="vpn">VPN</string>
     <string name="vpn_off">VPN off</string>
     <string name="home_settings">Choose default home</string>
-    <string name="home_settings_help">Select your original home to stop using CleanYourTV as Home, or CleanYourTV to switch back. The original launcher must be enabled and your TV must provide a home picker; use the restore script first if it was disabled.</string>
+    <string name="home_settings_help">Select your original home to stop using CHEDU TV Launcher as Home, or CHEDU TV Launcher to switch back. The original launcher must be enabled and your TV must provide a home picker; use the restore script first if it was disabled.</string>
     <string name="launcher_settings">Launcher settings</string>
     <string name="native_settings">Native settings</string>
     <string name="columns_label">Icon size (apps per row)</string>
@@ -76,8 +76,51 @@
     <string name="dock_mode_scroll" translatable="false">Apps scroll up</string>
     <string name="save_settings" translatable="false">Save launcher settings</string>
     <string name="settings_saved" translatable="false">Launcher settings saved</string>
+    <string name="cat_apps" translatable="false">Apps</string>
+    <string name="cat_apps_sum" translatable="false">Icon size, icon style, names</string>
+    <string name="cat_dock_sum" translatable="false">Location, scrolling, rows, glass</string>
+    <string name="cat_appearance" translatable="false">Appearance</string>
+    <string name="cat_appearance_sum" translatable="false">Background, glass, clock</string>
+    <string name="cat_motion" translatable="false">Motion</string>
+    <string name="cat_motion_sum" translatable="false">Animations, advanced effects</string>
+    <string name="cat_home" translatable="false">Home and system</string>
+    <string name="cat_home_sum" translatable="false">Default home, TV settings, reset</string>
+    <string name="opt_icon_size" translatable="false">Icon size</string>
+    <string name="opt_scrolling" translatable="false">Dock scrolling</string>
+    <string name="opt_glass" translatable="false">Glass: clear to frosted</string>
+    <string name="per_row" translatable="false">%1$d apps per row</string>
+    <string name="glass_clear" translatable="false">Clear (%1$d%%)</string>
+    <string name="glass_between" translatable="false">%1$d%% frosted</string>
+    <string name="glass_frosted" translatable="false">Fully frosted (%1$d%%)</string>
+    <string name="save_question" translatable="false">Save your changes?</string>
+    <string name="save_yes" translatable="false">Save</string>
+    <string name="save_no" translatable="false">Don\'t save</string>
     <string name="backdrop_label" translatable="false">Background</string>
+    <string name="tile_update" translatable="false">Check for update</string>
+    <string name="tile_uninstall" translatable="false">Uninstall</string>
+    <string name="names_label" translatable="false">Names under apps</string>
+    <string name="dock_location_label" translatable="false">Dock location</string>
+    <string name="dock_bottom" translatable="false">Bottom</string>
+    <string name="dock_top" translatable="false">Top</string>
+    <string name="dock_left" translatable="false">Left</string>
+    <string name="dock_right" translatable="false">Right</string>
+    <string name="dock_fill_label" translatable="false">Dock opacity</string>
+    <string name="sample_app_label" translatable="false">Preview app</string>
+    <string name="rows_hint_fixed" translatable="false">A fixed dock has no rows below it. Choose Apps scroll up to use them.</string>
+    <string name="scroll_hint_bottom" translatable="false">Apps scroll up works with the dock at the bottom.</string>
+    <string name="percent" translatable="false">%1$d%%</string>
+    <string name="wp_picture_number" translatable="false">Picture %1$d</string>
+    <string name="wheel_hint" translatable="false">Scroll up or down, then press OK to choose.</string>
+    <string name="wp_open_hint" translatable="false">Press OK to see the pictures.</string>
+    <string name="wp_chosen" translatable="false">\u2713  %1$s</string>
+    <string name="wp_choose" translatable="false">Choose a new picture\u2026</string>
+    <string name="wp_loading" translatable="false">Loading pictures\u2026</string>
+    <string name="wp_empty_hint" translatable="false">No wallpapers on this TV yet.</string>
+    <string name="wp_web_short" translatable="false">Press OK to open it in the browser. Save a picture there, then use Pictures on this TV.</string>
     <string name="backdrop_app" translatable="false">App artwork</string>
+    <string name="backdrop_preview" translatable="false">App preview</string>
+    <string name="preview_hint" translatable="false">Pictures from the app you select, downloaded from that app\'s servers. Apps without any show their artwork, slowly moving. Press OK to choose.</string>
+    <string name="preview_denied" translatable="false">Without that permission, apps show their artwork only.</string>
     <string name="backdrop_wallpaper" translatable="false">Custom wallpaper</string>
     <string name="wp_sources_title" translatable="false">Custom wallpaper</string>
     <string name="wp_tv_wallpapers" translatable="false">TV wallpapers</string>

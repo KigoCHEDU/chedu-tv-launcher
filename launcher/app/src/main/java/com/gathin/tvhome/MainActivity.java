@@ -36,6 +36,7 @@ import android.net.ConnectivityManager;
 import android.net.Network;
 import android.net.NetworkCapabilities;
 import android.net.NetworkRequest;
+import android.graphics.drawable.LayerDrawable;
 import android.net.Uri;
 import android.net.wifi.WifiInfo;
 import android.net.wifi.WifiManager;
@@ -169,9 +170,31 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
     /** The artwork's opacity behind the cinematic shelf (config.xml cinematic_art); 0 leaves it out. */
     private float heroArtAlpha = 0.5f;
     /** Softened artwork per app (HeroArt, about 5 KB each), made the first time its dock tile is focused. */
-    private final Map<String, Bitmap> heroArtCache = new HashMap<>();
+    private final Map<String, Bitmap> heroArtCache = new java.util.LinkedHashMap<String, Bitmap>(8, 0.75f, true) {
+        @Override
+        protected boolean removeEldestEntry(Map.Entry<String, Bitmap> eldest) {
+            return size() > 6;
+        }
+    };
+    private final Map<String, Bitmap> frostCache = new HashMap<>();
+    /** Everything behind Home as one picture (cinematic_home). */
+    private BackdropView backdrop;
+    private boolean bakedGlow;
+    /** Background: App preview. Null when another background is chosen: then nothing is read or downloaded. */
+    private AppPreviews previews;
+    private static final int PREVIEW_DWELL_MS = 900, PREVIEW_NEXT_MS = 7000, PREVIEW_IDLE_MS = 180_000;
+    private long previewSince;
+    private int previewIndex;
+    private final Runnable previewStep = this::stepPreview;
+    private final java.util.concurrent.ExecutorService previewWorker = java.util.concurrent.Executors.newSingleThreadExecutor();
+    private Drawable scrimShade;
+    private Bitmap backdropShown;
+    /** The latest picture asked for; a slower, older one is dropped. */
+    private volatile int backdropId;
+    private Runnable backdropRequest;
+    private final java.util.concurrent.ExecutorService backdropWorker = java.util.concurrent.Executors.newSingleThreadExecutor();
     /** The app whose artwork heroArt shows, so focusing it again only fades it back in. */
-    private String heroArtKey;
+    private volatile String heroArtKey;
     /** The focus glow's colour while the cinematic shelf tints it, 0 for plain white glass. */
     private int glassAccent;
     private int ambientColor = -1;
@@ -263,6 +286,15 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
     private boolean dockRow;
     /** config single_row: every app in the dock's row, scrolling sideways, no grid below. */
     private boolean singleRow;
+    /** Where the dock sits: bottom, top, left or right (Launcher settings). */
+    private String dockPosition = "bottom";
+    private boolean dockVertical;
+    /** A fixed dock's glass band, behind its line of tiles. */
+    private View dockBandView;
+    /** The glass of the dock, the buttons and the menus, from clear to frosted (Launcher settings). */
+    private final Frost frost = new Frost();
+    /** Set while Up is held: the second and later repeats of one press. */
+    private int keyRepeat;
     /** The highlight springs past its target (config.xml, focus_overshoot); false goes straight there. */
     private boolean focusOvershoot;
     /** Festive skin from the theme (see Festival); applied while it is active today. */
@@ -482,6 +514,9 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
         reducedMotion = cfg.reducedMotion;
         dockRow = cfg.dockRow;
         singleRow = cfg.singleRow;
+        dockPosition = cfg.dockPosition;
+        dockVertical = cfg.dockVertical();
+        frost.setLevel(cfg.dockFill);
         focusOvershoot = cfg.focusOvershoot;
         festival = cfg.festival;
         festive = festival.active(LocalDate.now());
@@ -513,6 +548,7 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
         // the theme's background, so launch looks the same.
         getWindow().setBackgroundDrawable(null);
         wallpaperPlayer = new WallpaperPlayer(this, root, cfg);
+        wallpaperPlayer.onChange(this::updateFrost);
         sky = findViewById(R.id.sky);
         sky.setIntensity(cfg.skyIntensity);
         glass = findViewById(R.id.glass);
@@ -539,7 +575,13 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
         heroDotsShown = cfg.cinematicDots;
         cinematicWhiteFocus = cfg.cinematicWhiteFocus;
         heroArtAlpha = cfg.cinematicArt / 100f;
-        if (cinematic) setUpCinematicShelf(cfg.cinematicScrim);
+        if (cinematic) {
+            if (cfg.appPreview) previews = new AppPreviews(this);
+            bakedGlow = ambientGlow;
+            ambientGlow = false;
+            ambient.setVisibility(View.GONE);
+            setUpCinematicShelf(cfg.cinematicScrim);
+        }
         // dock_title false: the name above the dock (and the cinematic lines under it) never shows; the glow
         // still follows the dock.
         if (!cfg.dockTitle) hero.setVisibility(View.GONE);
@@ -619,8 +661,18 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
         rtlAppGrid = getResources().getBoolean(R.bool.rtl_app_grid);
         // Mirror only the app grid; the header and other locales keep their own layouts.
         // single_row: one span laid out sideways, so the same adapter, glass and dock band serve a scrolling row.
-        grid.setLayoutManager(new GridLayoutManager(this, singleRow ? 1 : COLUMNS,
-                singleRow ? RecyclerView.HORIZONTAL : RecyclerView.VERTICAL, false) {
+        grid.setLayoutManager(new GridLayoutManager(this, COLUMNS, dockVertical ? RecyclerView.HORIZONTAL : RecyclerView.VERTICAL, false) {
+            /** A fixed dock shows one line; the lines either side are laid out too, so focus can move straight to them. */
+            @Override
+            protected void calculateExtraLayoutSpace(@NonNull RecyclerView.State state, @NonNull int[] extra) {
+                if (!singleRow) {
+                    super.calculateExtraLayoutSpace(state, extra);
+                    return;
+                }
+                int line = dockVertical ? getWidth() : Math.max(0, getHeight() - getPaddingTop() - getPaddingBottom());
+                extra[0] = extra[1] = line;
+            }
+
             @Override
             protected boolean isLayoutRTL() {
                 return rtlAppGrid;
@@ -640,30 +692,13 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
                                                          @NonNull Rect rect, boolean immediate,
                                                          boolean focusedChildVisible) {
                 if (singleRow) {
-                    // Sideways: scroll just enough to bring the tile's cell inside the padding. Cells are a
-                    // column wide, so the row moves a whole tile at a time and the tiles stay on the columns.
-                    // The whole cell, not the card rect passed in: the card is narrower and centred in it.
-                    int left = child.getLeft();
-                    int right = child.getRight();
-                    int dx;
-                    if (!rtlAppGrid) {
-                        // Paged: the row shows one batch of COLUMNS apps at a time, the batch's first cell on the
-                        // padding line, so the dock stays at the bottom and Down swaps in the next batch.
-                        int cell = child.getWidth();
-                        dx = left - (getPosition(child) % COLUMNS) * cell - getPaddingLeft();
-                    } else if (left < getPaddingLeft()) dx = left - getPaddingLeft();
-                    else if (right > getWidth() - getPaddingRight()) dx = right - (getWidth() - getPaddingRight());
-                    else dx = 0;
-                    if (dx == 0) return false;
-                    if (immediate || reducedMotion || !animations) {
-                        parent.scrollBy(dx, 0);
-                    } else {
-                        // The old batch fades into the background and the new one rises in its place.
-                        parent.animate().cancel();
-                        parent.setAlpha(0f);
-                        parent.scrollBy(dx, 0);
-                        parent.animate().alpha(1f).setDuration(320).start();
-                    }
+                    // A fixed dock: bring the tile's whole line into the dock, sliding the way it was asked for.
+                    int dx = dockVertical ? getDecoratedLeft(child) - getPaddingLeft() : 0;
+                    int dy = dockVertical ? 0 : getDecoratedTop(child) - getPaddingTop();
+                    if (dx == 0 && dy == 0) return false;
+                    parent.stopScroll();
+                    if (immediate || reducedMotion || !animations) parent.scrollBy(dx, dy);
+                    else parent.smoothScrollBy(dx, dy, new android.view.animation.DecelerateInterpolator(1.5f), 340);
                     return true;
                 }
                 if (dockRow && getPosition(child) < COLUMNS) return false;
@@ -700,23 +735,14 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
             public void onChildViewDetachedFromWindow(@NonNull View v) {
             }
         });
-        if (dockRow) grid.addItemDecoration(new DockDecoration(COLUMNS, density, cinematic, cfg.alwaysShowNames, cfg.dockOpacity, cfg.dockGlass, cfg.dockEvenPadding, cfg.dockBand,
-                singleRow, cfg.dockBandAll));
-        if (singleRow && !rtlAppGrid) {
-            // Paged row: room after the last app so a short last batch can still start on the padding line.
-            grid.addItemDecoration(new RecyclerView.ItemDecoration() {
-                @Override
-                public void getItemOffsets(@NonNull Rect out, @NonNull View view, @NonNull RecyclerView parent,
-                                           @NonNull RecyclerView.State state) {
-                    int pos = parent.getChildAdapterPosition(view);
-                    int n = state.getItemCount();
-                    if (pos == RecyclerView.NO_POSITION || pos != n - 1 || n % COLUMNS == 0) return;
-                    int cell = (parent.getWidth() - parent.getPaddingLeft() - parent.getPaddingRight()) / COLUMNS;
-                    out.right = (COLUMNS - n % COLUMNS) * cell;
-                }
-            });
+        if (dockRow && !dockVertical) {
+            DockDecoration dock = new DockDecoration(COLUMNS, density, cinematic, cfg.alwaysShowNames, cfg.dockOpacity,
+                    cfg.dockGlass, cfg.dockEvenPadding, cfg.dockBand && !singleRow, singleRow, cfg.dockBandAll);
+            dock.setFrost(frost);
+            grid.addItemDecoration(dock);
         }
-        if (cfg.fadeRows) TopFade.attach(grid, 48 * density);
+        // A fixed dock never scrolls under the clock, so there is nothing to fade.
+        if (cfg.fadeRows && !singleRow) TopFade.attach(grid, 48 * density);
         // Reduced motion: the tiles are simply there, with no entrance (reloadApps skips it there too).
         if (animations && !reducedMotion) {
             grid.setLayoutAnimation(new LayoutAnimationController(
@@ -731,9 +757,15 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
 
         // tvOS layout: push the dock row towards the bottom of the screen, leaving room for
         // rows_below_dock grid rows under it; the rest of the grid stays below until you press Down.
-        int rowsBelowDock = cfg.rowsBelowDock;
+        // A fixed dock has no rows under it: the other apps page through it.
+        int rowsBelowDock = singleRow ? 0 : cfg.rowsBelowDock;
         grid.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> {
             int h = b - t;
+            if (dockVertical) {
+                layOutSideDock(h);
+                grid.post(this::refitGlass);
+                return;
+            }
             // Item height follows the tile size, which follows the columns and the rows that must fit (AppAdapter.tileWidthPx).
             int inner = (r - l) - grid.getPaddingLeft() - grid.getPaddingRight();
             int tileW = AppAdapter.tileWidthPx(inner, h, COLUMNS, rowsBelowDock, cfg.dockTitle, cfg.dockRow, density);
@@ -752,24 +784,18 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
             // A single row never shows the names under its tiles (the title above the row names the app), so the
             // 7dp gap and 22dp label item_app.xml keeps for them would only lift the row: sit it that much lower.
             if (singleRow && !cfg.alwaysShowNames) want += (int) (29 * density);
-            if (grid.getPaddingTop() != want) {
-                grid.setPadding(grid.getPaddingLeft(), want, grid.getPaddingRight(), grid.getPaddingBottom());
-                // A vertical grid parks the dock on the new padding line by scrolling (onTileFocused); a sideways
-                // row cannot scroll vertically, and the layout request made from inside this layout pass is
-                // dropped, so lay the row out again on the next frame. The glass and the title were placed for the
-                // old position, so fit them again once it has moved.
+            // At the top the dock sits just below the clock.
+            if ("top".equals(dockPosition)) want = (int) (18 * density);
+            // A fixed dock's room is exactly one line, so every line comes to rest in the same place.
+            int bottom = singleRow ? Math.max(0, h - want - dockRow) : grid.getPaddingBottom();
+            if (singleRow) layOutDockBand(want, r - l, tileW, cfg.alwaysShowNames);
+            if (grid.getPaddingTop() != want || grid.getPaddingBottom() != bottom) {
+                grid.setPadding(grid.getPaddingLeft(), want, grid.getPaddingRight(), bottom);
+                // The layout request made from inside this layout pass is dropped, so lay out again on the next frame;
+                // the glass and the title were placed for the old position, so fit them again once it has moved.
                 if (singleRow) grid.post(() -> {
-                    grid.getViewTreeObserver().addOnGlobalLayoutListener(new ViewTreeObserver.OnGlobalLayoutListener() {
-                        @Override
-                        public void onGlobalLayout() {
-                            grid.getViewTreeObserver().removeOnGlobalLayoutListener(this);
-                            int pos = Math.max(0, Math.min(lastFocused, adapter.appCount() - 1));
-                            RecyclerView.ViewHolder vh = grid.findViewHolderForAdapterPosition(pos);
-                            View card = vh == null ? null : vh.itemView.findViewById(R.id.card);
-                            if (card != null && card.isFocused()) onTileFocused(pos, card);
-                        }
-                    });
                     grid.requestLayout();
+                    grid.post(this::refitDock);
                 });
             }
             // Cold start or column count > 4: the first focus can run before the grid has its final width or
@@ -957,6 +983,7 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
             }
         }
         if (festive) applyFestiveSkin((TextView) btnInputs, (TextView) btnSettings);
+        frostTopButtons();
 
         // Hide the glass when focus leaves the tiles.
         // Taken off in onDestroy: recreate() keeps the window, and a listener left on it held every earlier Home.
@@ -1166,6 +1193,7 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
         if (gameDay != null) gameDay.start();
         sky.update();
         wallpaperPlayer.start();
+        loadPreviews();
         handler.postDelayed(minuteTick, MINUTE_MS);
         if (festive && lamp != null) {
             lamp.start();
@@ -1287,6 +1315,7 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
         final List<Cards.Card> none = Collections.emptyList();
         // An updated app may bring new artwork; the backdrop is cheap to make again.
         heroArtCache.clear();
+        frostCache.clear();
         heroArtKey = null;
         // One LEANBACK query for both the tiles and the card checks.
         final List<ResolveInfo> leanback = getPackageManager().queryIntentActivities(
@@ -1340,6 +1369,8 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
         root.removeCallbacks(showIdleClock);
         endReorder();   // Home or another app while reordering keeps the order so far
         wallpaperPlayer.stop();
+        handler.removeCallbacks(previewStep);
+        if (backdrop != null) backdrop.drift(false);
         stopAmbientAnimation();
         hero.animate().cancel();
         ambient.animate().cancel();
@@ -1386,6 +1417,7 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
         grid.setAdapter(null);
         grid.getRecycledViewPool().clear();
         heroArtCache.clear();
+        frostCache.clear();
         heroArtKey = null;
         wallpaperPlayer.releaseForMemoryPressure();
         tileRefresh.invalidate();
@@ -1420,6 +1452,8 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
         unregisterReceiver(packageReceiver);
         if (openOnStartOnWake) unregisterReceiver(wakeReceiver);
         wallpaperPlayer.close();
+        backdropWorker.shutdownNow();
+        previewWorker.shutdownNow();
         ConnectivityManager cm = getApplicationContext().getSystemService(ConnectivityManager.class);   // as registered
         TvInputManager tim = (TvInputManager) getSystemService(TV_INPUT_SERVICE);
         if (tim != null) tim.unregisterCallback(inputCallback);
@@ -1464,6 +1498,7 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
      */
     @Override
     public boolean dispatchKeyEvent(KeyEvent event) {
+        keyRepeat = event.getRepeatCount();
         // A real key, not onUserInteraction: that also runs when the firmware starts Live TV over Home at power-on.
         if (event.getAction() == KeyEvent.ACTION_DOWN) HomeKeyService.keyOnHome();
         if (homeIgnoreChannelKeys && RemoteKeys.isChannelKey(event.getKeyCode())) return true;
@@ -1741,8 +1776,12 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
             drop();
             return;
         }
-        // A single row has no rows to move between: Up and Down leave the carried tile where it is.
-        if (singleRow && (keyCode == KeyEvent.KEYCODE_DPAD_UP || keyCode == KeyEvent.KEYCODE_DPAD_DOWN)) return;
+        if (dockVertical) {
+            // A side dock's lines are columns: Up and Down move within one, Left and Right between them.
+            if (keyCode == KeyEvent.KEYCODE_DPAD_UP) keyCode = KeyEvent.KEYCODE_DPAD_LEFT;
+            else if (keyCode == KeyEvent.KEYCODE_DPAD_DOWN) keyCode = KeyEvent.KEYCODE_DPAD_RIGHT;
+            else keyCode = keyCode == KeyEvent.KEYCODE_DPAD_LEFT ? KeyEvent.KEYCODE_DPAD_UP : KeyEvent.KEYCODE_DPAD_DOWN;
+        }
         int to;
         // rtl_app_grid (Hebrew) mirrors the grid: position 0 is on the right, so Left moves towards the end.
         if (keyCode == KeyEvent.KEYCODE_DPAD_LEFT) to = rtlAppGrid ? from + 1 : from - 1;
@@ -1771,8 +1810,7 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
         // single_row scrolls sideways, so its first visible tile is pinned by its left edge instead; mirrored by
         // rtl_app_grid, the row is laid out from the right, and the offset counts from the right edge.
         int offset = firstView == null ? 0
-                : singleRow && rtlAppGrid ? grid.getWidth() - grid.getPaddingRight() - lm.getDecoratedRight(firstView)
-                : singleRow ? lm.getDecoratedLeft(firstView) - grid.getPaddingLeft()
+                : dockVertical ? lm.getDecoratedLeft(firstView) - grid.getPaddingLeft()
                 : lm.getDecoratedTop(firstView) - grid.getPaddingTop();
         change.run();
         if (firstView != null) lm.scrollToPositionWithOffset(first, offset);
@@ -1915,7 +1953,7 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
                 if (!animations || reducedMotion) grid.scrollBy(0, dy);
                 else grid.smoothScrollBy(0, dy);
             }
-            showHero(position, scroll ? r.top - dy : r.top);
+            showHero(position, singleRow && !dockVertical ? r.top - dy : scroll ? r.top - dy : r.top);
         } else {
             // Below the dock (or in a plain grid) the glow follows the tile without the big name; letting it
             // fade out left the grid on plain black.
@@ -1953,9 +1991,9 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
     private void showHero(int position, float dockTopInRoot) {
         String label = adapter.labelAt(position);
         int color = adapter.ambientColorAt(position);
-        float y = dockTopInRoot - 14 * density - 26 * density - hero.getHeight();
+        float y = heroY(dockTopInRoot);
         boolean changed = !label.contentEquals(heroName.getText());
-        if (cinematic && heroArtAlpha > 0f) showHeroArt(position);
+        if (cinematic) showHeroArt(position);
 
         if (!animations || reducedMotion) {
             // Snap the shelf instead of sliding and fading it: each of those frames repaints the
@@ -2018,6 +2056,119 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
         }
     }
 
+    /** The shelf's place: above a bottom dock, below a top one, low on the screen beside a side dock. */
+    private float heroY(float dockTopInRoot) {
+        if (dockVertical) return root.getHeight() - hero.getHeight() - 48 * density;
+        if ("top".equals(dockPosition)) return dockTopInRoot + glassCardRect.height() + (14 + 34) * density;
+        return dockTopInRoot - 14 * density - 26 * density - hero.getHeight();
+    }
+
+    /** After the dock moved: the focused tile's highlight and shelf follow it. */
+    private void refitDock() {
+        int pos = Math.max(0, Math.min(lastFocused, adapter.appCount() - 1));
+        RecyclerView.ViewHolder vh = grid.findViewHolderForAdapterPosition(pos);
+        View card = vh == null ? null : vh.itemView.findViewById(R.id.card);
+        if (card != null && card.isFocused()) onTileFocused(pos, card);
+    }
+
+    /** Puts the dock's glass behind its line. Tiles outside it are clipped, so a line slides in at one edge of the glass. */
+    private void placeDockBand(int left, int top, int width, int height) {
+        // Inside the glass's rim, and never past the grid's own sides where a first or last tile zooms.
+        grid.setClipBounds(new Rect(-width, top + 1, grid.getWidth() + width, top + height - 1));
+        if (dockBandView == null) {
+            dockBandView = new View(this);
+            dockBandView.setBackground(new FrostDrawable(frost, dockBandView, Frost.DOCK, 26 * density));
+            ((FrameLayout) grid.getParent()).addView(dockBandView, 0);
+        }
+        FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) dockBandView.getLayoutParams();
+        if (lp != null && lp.width == width && lp.height == height && lp.leftMargin == left && lp.topMargin == top) return;
+        FrameLayout.LayoutParams band = new FrameLayout.LayoutParams(width, height, Gravity.LEFT | Gravity.TOP);
+        band.leftMargin = left;
+        band.topMargin = top;
+        dockBandView.post(() -> dockBandView.setLayoutParams(band));
+    }
+
+    private void layOutDockBand(int top, int gridWidth, int tileW, boolean names) {
+        int inner = gridWidth - grid.getPaddingLeft() - grid.getPaddingRight();
+        int tileX = grid.getPaddingLeft() + (inner / COLUMNS - tileW) / 2;
+        int left = Math.max((int) density, tileX - (int) (22 * density));
+        // The tile starts 14dp into its line (DockDecoration's 6dp and item_app.xml's 8dp); the glass reaches as far below it.
+        placeDockBand(left, top, gridWidth - 2 * left,
+                AppAdapter.tileHeightPx(tileW) + (int) ((names ? 50 : 28) * density));
+    }
+
+    /** Sizes a side dock from the room under the clock: the column's width and padding, its glass, and the shelf beside it. */
+    private void layOutSideDock(int height) {
+        int cell = AppAdapter.sideCellPx(height, COLUMNS, density);
+        int top = (int) (AppAdapter.SIDE_TOP_DP * density), bottom = height - top - cell * COLUMNS;
+        int strip = AppAdapter.sideTileWidthPx(cell, density) + Math.round(AppAdapter.SIDE_EXTRA_DP * density);
+        boolean left = "left".equals(dockPosition);
+        FrameLayout wrapper = (FrameLayout) grid.getParent();
+        int x = left ? 0 : wrapper.getWidth() - strip;
+        placeDockBand(x, top - (int) (6 * density), strip, cell * COLUMNS + (int) (12 * density));
+        // A column slides in from the side, so it is clipped at the dock's sides instead of its ends.
+        grid.setClipBounds(new Rect(1, 0, strip - 1, height));
+        FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) grid.getLayoutParams();
+        if (lp.width == strip && grid.getPaddingTop() == top && grid.getPaddingBottom() == bottom) return;
+        grid.post(() -> {
+            lp.width = strip;
+            lp.gravity = left ? Gravity.LEFT : Gravity.RIGHT;
+            grid.setLayoutParams(lp);
+            grid.setPadding(0, top, 0, bottom);
+            ViewGroup.MarginLayoutParams shelf = (ViewGroup.MarginLayoutParams) hero.getLayoutParams();
+            shelf.setMarginStart(left ? (int) (56 * density) + strip + (int) (40 * density) : (int) (68 * density));
+            hero.setLayoutParams(shelf);
+            grid.post(this::refitDock);
+        });
+    }
+
+    /** The wallpaper changed: the glass over it follows. Over app artwork the glass comes with each picture. */
+    private void updateFrost() {
+        if (isDestroyed()) return;
+        if (cinematic && heroArtAlpha > 0f) return;
+        applyFrost(null);
+    }
+
+    private void applyFrost(Bitmap blur) {
+        if (blur == null) {
+            Bitmap b = Bitmap.createBitmap(Frost.W, Frost.H, Bitmap.Config.ARGB_8888);
+            Canvas c = new Canvas(b);
+            c.drawColor(Color.BLACK);
+            Bitmap behind = wallpaperPlayer == null ? null : wallpaperPlayer.thumb();
+            if (behind != null) c.drawBitmap(behind, 0, 0, null);
+            if (backdropShown != null) c.drawBitmap(backdropShown, null, new Rect(0, 0, Frost.W, Frost.H), new Paint(Paint.FILTER_BITMAP_FLAG));
+            blur = Frost.blurred(b);
+        }
+        frost.setBackground(blur, getResources().getDisplayMetrics().widthPixels, getResources().getDisplayMetrics().heightPixels);
+        if (dockBandView != null) dockBandView.invalidate();
+        if (!singleRow) grid.invalidate();
+        ViewGroup buttons = findViewById(R.id.topButtons);
+        for (int i = 0; i < buttons.getChildCount(); i++) buttons.getChildAt(i).invalidate();
+    }
+
+    /** The header's buttons in the same glass: white while focused, as before. */
+    private void frostTopButtons() {
+        ViewGroup buttons = findViewById(R.id.topButtons);
+        for (int i = 0; i < buttons.getChildCount(); i++) {
+            View button = buttons.getChildAt(i);
+            android.graphics.drawable.StateListDrawable states = new android.graphics.drawable.StateListDrawable();
+            states.addState(new int[]{android.R.attr.state_focused}, pillShape(0xE6FFFFFF, 0));
+            states.addState(new int[]{android.R.attr.state_activated}, pillShape(0x596EC1FF, 0xFF6EC1FF));
+            states.addState(new int[]{}, new FrostDrawable(frost, button, Frost.PILL, 17 * density));
+            int l = button.getPaddingLeft(), t = button.getPaddingTop(), r = button.getPaddingRight(), b = button.getPaddingBottom();
+            button.setBackground(states);
+            button.setPadding(l, t, r, b);
+        }
+    }
+
+    private Drawable pillShape(int fill, int rim) {
+        GradientDrawable g = new GradientDrawable();
+        g.setColor(fill);
+        g.setCornerRadius(17 * density);
+        if (rim != 0) g.setStroke(Math.round(1.5f * density), rim);
+        return g;
+    }
+
     /** The shelf's text for this dock app: its name and, on the cinematic shelf, "Last opened" and the dots. */
     private void fillHero(int position, String label) {
         heroName.setText(label);
@@ -2037,16 +2188,13 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
         heroName.setLetterSpacing(-0.025f);
         heroMeta.setVisibility(View.INVISIBLE);   // keeps its height, so the name does not jump when it fills in
         heroDots.setVisibility(heroDotsShown ? View.VISIBLE : View.GONE);
-        heroArt.setVisibility(heroArtAlpha > 0f ? View.VISIBLE : View.GONE);
-        // One stretched bitmap: apply its alpha while drawing instead of through an offscreen buffer.
-        heroArt.forceHasOverlappingRendering(false);
+        heroArt.setVisibility(View.GONE);
+        backdrop = new BackdropView(this, heroArtAlpha > 0f);
+        root.addView(backdrop, root.indexOfChild(heroArt), new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         if (scrimPercent <= 0) return;   // cinematic_scrim 0: no scrim at all
-        View scrim = findViewById(R.id.heroScrim);
-        Drawable shade = scrimDrawable();
-        // On the bitmap's paint, not the view: a view's alpha would draw the full screen through an offscreen buffer.
-        shade.setAlpha(scrimPercent * 255 / 100);
-        scrim.setBackground(shade);
-        scrim.setVisibility(View.VISIBLE);
+        scrimShade = scrimDrawable();
+        scrimShade.setAlpha(scrimPercent * 255 / 100);
     }
 
     /**
@@ -2073,38 +2221,136 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
 
     /** Swaps the backdrop to this app's artwork: fade out, swap, fade in, the way the shelf's name changes. */
     private void showHeroArt(int position) {
-        String key = adapter.keyAt(position);
-        if (key == null) return;
-        heroArt.animate().cancel();
-        if (key.equals(heroArtKey)) {
-            fadeHeroArt(420);
-            return;
-        }
-        // The app's artwork itself, unblurred: a private copy (changing a shared drawable's bounds would blank its
-        // tile), cropped to fill the screen when it is a wide banner, centred when it is only a square icon.
-        Drawable live = adapter.artworkAt(position);
-        Drawable art = live == null ? null
-                : live.getConstantState() != null ? live.getConstantState().newDrawable(getResources()).mutate() : live;
-        final ImageView.ScaleType scale = art != null && art.getIntrinsicWidth() > art.getIntrinsicHeight() * 1.2f
-                ? ImageView.ScaleType.CENTER_CROP : ImageView.ScaleType.FIT_CENTER;
+        final String key = adapter.keyAt(position);
+        if (key == null || key.equals(heroArtKey)) return;
         heroArtKey = key;
-        final Drawable next = art;
-        if (!animations || reducedMotion || heroArt.getAlpha() == 0f) {
-            heroArt.setScaleType(scale);
-            heroArt.setImageDrawable(next);
-            fadeHeroArt(600);
+        waitForPreview();
+        final int id = ++backdropId;
+        if (backdropRequest != null) handler.removeCallbacks(backdropRequest);
+        Bitmap ready = heroArtCache.get(key);
+        if (ready != null) {
+            putBackdrop(ready, frostCache.get(key));
             return;
         }
-        heroArt.animate().alpha(0f).setDuration(140).withEndAction(() -> {
-            heroArt.setScaleType(scale);
-            heroArt.setImageDrawable(next);
-            heroArt.animate().alpha(heroArtAlpha).setDuration(420).start();
-        }).start();
+        final AppAdapter.Entry entry = adapter.entryAt(position);
+        final int color = adapter.ambientColorAt(position);
+        // Running along the dock asks for a picture per app; make only the one it stops on.
+        backdropRequest = () -> backdropWorker.execute(() -> {
+            if (id != backdropId) return;
+            final Bitmap made = composeBackdrop(entry, color);
+            final Bitmap blur = heroArtAlpha > 0f ? Frost.of(made) : null;
+            handler.post(() -> {
+                if (isDestroyed()) return;
+                heroArtCache.put(key, made);
+                if (blur != null) frostCache.put(key, blur);
+                frostCache.keySet().retainAll(heroArtCache.keySet());
+                if (id == backdropId) putBackdrop(made, blur);
+            });
+        });
+        handler.postDelayed(backdropRequest, backdropShown == null ? 0 : 60);
     }
 
-    private void fadeHeroArt(int ms) {
-        if (!animations) heroArt.setAlpha(heroArtAlpha);
-        else heroArt.animate().alpha(heroArtAlpha).setDuration(reducedMotion ? Math.min(ms, Motion.REDUCED_MS) : ms).start();
+    /** The artwork, the app's glow and the shade in one picture; over a wallpaper, only the glow and the shade. */
+    private Bitmap composeBackdrop(AppAdapter.Entry entry, int color) {
+        Drawable d = heroArtAlpha > 0f ? adapter.artworkOf(entry) : null;
+        return composeBackdrop(d, d != null && d.getIntrinsicWidth() > d.getIntrinsicHeight() * 1.2f, color, 640, 360);
+    }
+
+    private Bitmap composeBackdrop(Drawable d, boolean crop, int color, int width, int height) {
+        boolean art = heroArtAlpha > 0f;
+        int w = art ? width : 480, h = art ? height : 270;
+        Bitmap b = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888);
+        Canvas c = new Canvas(b);
+        if (art) {
+            c.drawColor(Color.BLACK);
+            Frost.drawInto(c, d, crop, heroArtAlpha);
+        }
+        if (bakedGlow) {
+            int rgb = color & 0xFFFFFF;
+            Paint glow = new Paint();
+            glow.setDither(true);
+            glow.setShader(new RadialGradient(w * (getResources().getBoolean(R.bool.rtl_menu_bar) ? 0.20f : 0.80f), h * 0.06f,
+                    w * 0.78f, new int[]{0xA6000000 | rgb, 0x47000000 | rgb, rgb}, new float[]{0f, 0.5f, 1f}, Shader.TileMode.CLAMP));
+            c.drawRect(0, 0, w, h, glow);
+        }
+        if (scrimShade != null) {
+            Drawable shade = scrimShade.getConstantState().newDrawable(getResources()).mutate();
+            shade.setAlpha(scrimShade.getAlpha());
+            shade.setBounds(0, 0, w, h);
+            shade.draw(c);
+        }
+        if (art) b.setHasAlpha(false);
+        b.prepareToDraw();
+        return b;
+    }
+
+    /** The selection moved or Home came back: after a pause on one app, its preview starts. */
+    private void waitForPreview() {
+        handler.removeCallbacks(previewStep);
+        if (previews == null || backdrop == null) return;
+        backdrop.drift(false);
+        previewIndex = 0;
+        previewSince = SystemClock.uptimeMillis();
+        if (resumed) handler.postDelayed(previewStep, PREVIEW_DWELL_MS);
+    }
+
+    /** The next of the app's pictures, or its artwork set drifting when it publishes none. */
+    private void stepPreview() {
+        if (previews == null || !resumed || isDestroyed()) return;
+        // Nobody is choosing any more: leave the last picture still.
+        if (SystemClock.uptimeMillis() - previewSince > PREVIEW_IDLE_MS) return;
+        final int position = lastFocused;
+        final String key = heroArtKey, pkg = adapter.packageAt(position);
+        final List<AppPreviews.Item> items = previews.of(pkg);
+        if (items.isEmpty()) {
+            if (animations && !reducedMotion) backdrop.drift(true);
+            return;
+        }
+        final AppPreviews.Item item = items.get(previewIndex++ % items.size());
+        final int color = adapter.ambientColorAt(position);
+        previewWorker.execute(() -> {
+            if (!java.util.Objects.equals(key, heroArtKey)) return;
+            Bitmap picture = AppPreviews.fetch(item.url);
+            final Bitmap made = picture == null ? null : composeBackdrop(new BitmapDrawable(getResources(), picture),
+                    picture.getWidth() > picture.getHeight() * 1.2f, color, 960, 540);
+            final Bitmap blur = made == null ? null : Frost.of(made);
+            if (picture != null) picture.recycle();
+            handler.post(() -> {
+                if (isDestroyed() || !resumed || !java.util.Objects.equals(key, heroArtKey)) return;
+                if (made != null) {
+                    putBackdrop(made, blur);
+                    if (!item.title.isEmpty() && heroShown) {
+                        heroMeta.setText(item.title);
+                        heroMeta.setVisibility(View.VISIBLE);
+                    }
+                } else if (animations && !reducedMotion) {
+                    backdrop.drift(true);
+                }
+                handler.removeCallbacks(previewStep);
+                // Every picture failed (no internet): stop asking until another app is selected.
+                if (made != null || previewIndex < items.size()) handler.postDelayed(previewStep, PREVIEW_NEXT_MS);
+            });
+        });
+    }
+
+    /** Reads what the apps publish, now and whenever Home comes back. */
+    private void loadPreviews() {
+        if (previews == null) return;
+        previewWorker.execute(() -> {
+            previews.load();
+            handler.post(this::waitForPreview);
+        });
+    }
+
+    private void putBackdrop(Bitmap picture, Bitmap blur) {
+        backdropShown = picture;
+        backdrop.show(picture, animations && !reducedMotion);
+        if (heroArtAlpha > 0f) {
+            // The picture covers the screen: nothing under it needs drawing.
+            wallpaperPlayer.setCovered(true);
+            root.setBackground(null);
+        }
+        applyFrost(blur);
     }
 
     /** "Last opened yesterday, 9:40 PM", the time in white; nothing (but the same height) when it was never seen. */
@@ -2142,7 +2388,7 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
         }
         for (int i = 0; i < count; i++) {
             View dot = heroDots.getChildAt(rtlAppGrid ? count - 1 - i : i);
-            boolean on = i == position;
+            boolean on = i == (singleRow ? position % COLUMNS : position);
             ((GradientDrawable) dot.getBackground()).setColor(on ? 0xFFFFFFFF : 0x4DFFFFFF);
             ViewGroup.LayoutParams lp = dot.getLayoutParams();
             int w = (int) ((on ? 20 : 6) * density);
@@ -2242,12 +2488,7 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
         hero.setAlpha(0f);
         heroShown = false;
         // Grid apps get the artwork backdrop too, so the screen keeps the selected app's colours.
-        if (cinematic && heroArtAlpha > 0f) {
-            showHeroArt(position);
-        } else {
-            heroArt.animate().cancel();
-            heroArt.setAlpha(0f);
-        }
+        if (cinematic) showHeroArt(position);
         if (!ambientGlow) return;
         if (!animations || reducedMotion) {
             setAmbient(color);
@@ -2476,42 +2717,54 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
 
     // ---- navigation ------------------------------------------------------------------------------
 
+    /**
+     * A fixed dock's lines follow the remote: the key says which way the apps slide. Up slides the line up and brings
+     * the next one in from below, Down slides it back; Left and Right move along the line and, at its end, on to the
+     * next or previous line. A side dock is the same turned on its side. Up on the last line, or held, goes to the
+     * header's buttons.
+     */
+    private boolean moveInFixedDock(int position, int keyCode) {
+        int last = adapter.focusablePosition(adapter.appCount() - 1);
+        boolean up = keyCode == KeyEvent.KEYCODE_DPAD_UP, down = keyCode == KeyEvent.KEYCODE_DPAD_DOWN;
+        boolean left = keyCode == KeyEvent.KEYCODE_DPAD_LEFT;
+        if (up && keyRepeat > 0) {
+            firstTopButton().requestFocus();
+            return true;
+        }
+        boolean lastLine = position / COLUMNS == last / COLUMNS;
+        int target;
+        if (dockVertical) {
+            if (up && position == 0) {
+                firstTopButton().requestFocus();
+                return true;
+            }
+            if (up) target = position - 1;
+            else if (down) target = position + 1;
+            else if (left) target = lastLine ? position : Math.min(position + COLUMNS, last);
+            else target = position - COLUMNS;
+        } else if (up) {
+            if (lastLine) {
+                firstTopButton().requestFocus();
+                return true;
+            }
+            target = Math.min(position + COLUMNS, last);
+        } else if (down) {
+            target = position - COLUMNS;
+        } else {
+            target = position + (left != rtlAppGrid ? -1 : 1);
+        }
+        if (target < 0 || target > last || target == position) return true;
+        focusTile(target);
+        grid.playSoundEffect(up ? SoundEffectConstants.NAVIGATION_UP : down ? SoundEffectConstants.NAVIGATION_DOWN
+                : left ? SoundEffectConstants.NAVIGATION_LEFT : SoundEffectConstants.NAVIGATION_RIGHT);
+        return true;
+    }
+
     @Override
     public boolean onTileVerticalKey(int position, int keyCode) {
         int count = adapter.appCount();
         int target;
-        if (singleRow) {
-            // One row: Up leaves for the top bar, Down has nowhere to go, and Left/Right walk the whole row,
-            // stopping at its two ends (the default focus search scrolls the row to the next tile).
-            int last = adapter.focusablePosition(count - 1);
-            if (!rtlAppGrid) {
-                // Paged row: Up/Down swap the batch shown in the bottom row; Left/Right stay inside the batch.
-                int col = position % COLUMNS, pageStart = position - col;
-                if (keyCode == KeyEvent.KEYCODE_DPAD_UP) {
-                    if (pageStart == 0) return false;          // first batch (the dock): on up to the top bar
-                    target = position - COLUMNS;
-                } else if (keyCode == KeyEvent.KEYCODE_DPAD_DOWN) {
-                    if (pageStart + COLUMNS > last) return true;   // already the last batch
-                    target = Math.min(position + COLUMNS, last);
-                } else if (keyCode == KeyEvent.KEYCODE_DPAD_RIGHT) {
-                    return col == COLUMNS - 1 || position >= last;
-                } else {
-                    return col == 0;
-                }
-                focusTile(target);
-                grid.playSoundEffect(keyCode == KeyEvent.KEYCODE_DPAD_UP
-                        ? SoundEffectConstants.NAVIGATION_UP : SoundEffectConstants.NAVIGATION_DOWN);
-                return true;
-            }
-            if (keyCode == KeyEvent.KEYCODE_DPAD_UP) return false;
-            if (keyCode == KeyEvent.KEYCODE_DPAD_DOWN) return true;
-            boolean forward = rtlAppGrid ? keyCode == KeyEvent.KEYCODE_DPAD_LEFT : keyCode == KeyEvent.KEYCODE_DPAD_RIGHT;
-            if (forward && position >= last) {
-                if (adapter.isLibraryAt(count)) focusLibrary();
-                return true;
-            }
-            return !forward && position == 0;
-        }
+        if (singleRow) return moveInFixedDock(position, keyCode);
         // Horizontal: swallow the key at a row's ends so focus never wraps to the next row or
         // escapes up into the top bar. Mid-row moves fall through to the default focus search.
         if (keyCode == KeyEvent.KEYCODE_DPAD_LEFT || keyCode == KeyEvent.KEYCODE_DPAD_RIGHT) {
@@ -3753,6 +4006,9 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
     }
 
     private PopupWindow glassPopup(View panel, int width) {
+        int pad = panel.getPaddingLeft();
+        panel.setBackground(new FrostDrawable(frost, panel, Frost.PANEL, 20 * density));
+        panel.setPadding(pad, pad, pad, pad);
         final PopupWindow popup = new PopupWindow(panel, width, ViewGroup.LayoutParams.WRAP_CONTENT, true);
         popup.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));   // needed for Back to dismiss
         popup.setOutsideTouchable(true);
@@ -3967,6 +4223,27 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
         onTileLongPress(position, card);
     }
 
+    private static final String PLAY_STORE = "com.android.vending";
+
+    /** The Play Store installed or updates this app. */
+    @SuppressWarnings("deprecation")
+    private boolean fromPlayStore(String pkg) {
+        try {
+            return PLAY_STORE.equals(getPackageManager().getInstallerPackageName(pkg));
+        } catch (IllegalArgumentException e) {
+            return false;
+        }
+    }
+
+    /** Apps built into the TV cannot be removed; Android asks before it removes any other. */
+    private boolean uninstallable(String pkg) {
+        try {
+            return (getPackageManager().getApplicationInfo(pkg, 0).flags & ApplicationInfo.FLAG_SYSTEM) == 0;
+        } catch (PackageManager.NameNotFoundException e) {
+            return false;
+        }
+    }
+
     @Override
     public void onTileLongPress(int position, View card) {
         if (reordering || openPopup != null) return;
@@ -3977,10 +4254,8 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
         View panel = getLayoutInflater().inflate(R.layout.popup_inputs, root, false);
         LinearLayout rows = panel.findViewById(R.id.rows);
         PopupWindow popup = glassPopup(panel, (int) (200 * density));
-        if (dockRow && position < adapter.movableCount()) {
-            boolean inDock = position < COLUMNS;
-            addSettingsMenuRow(rows, popup, inDock ? R.string.tile_replace_in_dock : R.string.tile_add_to_dock,
-                    () -> startDockEditFor(key, inDock));
+        if (dockRow && position >= COLUMNS && position < adapter.movableCount()) {
+            addSettingsMenuRow(rows, popup, R.string.tile_add_to_dock, () -> startDockEditFor(key, false));
         }
         if (position < adapter.movableCount()) addSettingsMenuRow(rows, popup, R.string.tile_move, () -> {
             if (!beginReorder()) return;
@@ -3994,6 +4269,12 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
             if (LibraryApps.save(this, pkg, false)) reloadApps(false);
             else Toast.makeText(this, R.string.library_save_failed, Toast.LENGTH_LONG).show();
         });
+        // Only the Play Store knows whether an update is waiting, and it tells no other app: the row opens the app's
+        // page there, which has the Update button when there is one. Apps from elsewhere have no such page.
+        Intent store = new Intent(Intent.ACTION_VIEW, Uri.parse("market://details?id=" + pkg)).setPackage(PLAY_STORE);
+        if (fromPlayStore(pkg)) addSettingsMenuRow(rows, popup, R.string.tile_update, () -> open(store));
+        if (uninstallable(pkg)) addSettingsMenuRow(rows, popup, R.string.tile_uninstall,
+                () -> open(new Intent(Intent.ACTION_DELETE, Uri.fromParts("package", pkg, null))));
         // Some firmware has no App info page at all; a row that only toasts "can't open" helps nobody.
         Intent info = SystemSettings.appInfo(this, pkg);
         if (info != null) addSettingsMenuRow(rows, popup, R.string.library_app_info, () -> open(info));

@@ -61,6 +61,14 @@ public class DockDecoration extends RecyclerView.ItemDecoration {
         edge.setColor(lightGlass ? 0x38FFFFFF : translucent ? 0x26FFFFFF : 0x1FFFFFFF);
     }
 
+    private Frost frost;
+    private final int[] at = new int[2];
+
+    /** Draw the glass band with the launcher's frost instead of its own light tint. */
+    void setFrost(Frost frost) {
+        this.frost = frost;
+    }
+
     /** Concentric corners: the band's radius is the tiles' radius plus the band's padding around them. */
     static float radiusPx(float tileRadiusPx, float paddingPx) {
         return tileRadiusPx + paddingPx;
@@ -145,6 +153,11 @@ public class DockDecoration extends RecyclerView.ItemDecoration {
                     Shader.TileMode.CLAMP));
             shaderTop = rect.top;
             shaderBottom = rect.bottom;
+        }
+        if (lightGlass && frost != null) {
+            parent.getLocationOnScreen(at);
+            frost.draw(c, rect, radius, at[0], at[1], Frost.DOCK, density);
+            return;
         }
         c.drawRoundRect(rect, radius, radius, band);
         c.drawRoundRect(rect, radius, radius, edge);

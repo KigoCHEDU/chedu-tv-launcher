@@ -1,4 +1,4 @@
-# KigoCHEDU TV Launcher
+# CHEDU TV Launcher
 
 A clear glass take on the CleanYourTV launcher for Google TV / Android TV, kept on the
 `kigochedu-glass-launcher` branch of this fork. Everything else (the TV clean-up guide, tools and the
@@ -6,19 +6,24 @@ tested TV lists) is the original [CleanYourTV](https://github.com/Gathin23/clean
 
 ## What is different
 
-- **Fixed dock:** one row of apps stays at the bottom; Down / Up fade it to the next or previous batch instead
-  of scrolling the screen. "Apps scroll up" brings back the original layout.
+- **Fixed dock:** one line of apps that follows the remote: Up slides it up to the next line, Down slides it back, and
+  Left / Right carry on to the next or previous line at its ends. Up on the last line, or held, goes to the buttons.
 - **App backdrop:** the selected app's own artwork fills the screen above the row, unblurred, for every app.
   Or a **custom wallpaper**: the TV's wallpaper collection, a picture on the TV (Downloads, USB), or one found on
   Google Images / Google Drive in the TV's browser.
+- **App preview** (off unless chosen): the pictures the selected app publishes, as a slideshow. This is the only thing that
+  goes online: each picture comes from the app's own servers. Apps that publish none show their artwork, slowly moving.
 - **Clear glass look:** smaller round glass buttons, a glass dock band and clear glass dropdowns.
 - **Icon styles:** Original (each app's artwork), Tinted, Clear and Dark, chosen on the TV.
 - **Header:** the clock in the corner, with the greeting and the date beside it.
 - **Connections** button: Wi-Fi (with the network name), Ethernet and Bluetooth.
 - **Settings** button: the TV settings' main pages (Network, Accounts, Apps, Display & Sound, Remotes,
   Privacy, Accessibility, System) and Launcher settings.
-- **Launcher settings:** icon size (4–8 per row), icon style, names under apps, fixed or scrolling dock,
-  background, clock format, and a **Save** button: changes only stick once saved.
+- **Dock location:** bottom, top, left or right.
+- **Hold OK on an app:** Uninstall (apps you installed) and Check for update (opens the app's Play Store page).
+- **Glass:** from clear to fully frosted, on the dock, buttons, menus, settings and Clear icons.
+- **Launcher settings:** Apps, Dock, Appearance, Motion, and Home and system. Each opens its options, and each option
+  fills the screen with its live preview. **Save** or the Home button keeps the changes; Back asks.
 
 ## Install it on a TV
 

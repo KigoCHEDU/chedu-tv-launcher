@@ -174,6 +174,20 @@ final class Config {
     static final String FIXED_DOCK_KEY = "fixed_dock";
     /** On-TV choice: "app" fills the screen with the selected app's artwork, "wallpaper" shows the chosen wallpaper. */
     static final String BACKDROP_KEY = "backdrop";
+    /** Background: App preview. The selected app's published pictures, or its artwork drifting slowly. */
+    boolean appPreview;
+    /** On-TV choice: where the dock sits. Anything but the bottom is one fixed row or column of apps. */
+    static final String DOCK_POSITION_KEY = "dock_position";
+    static final String[] DOCK_POSITIONS = {"bottom", "top", "left", "right"};
+    String dockPosition = "bottom";
+    /** On-TV choice: how dark the glass dock band is, 0 (clear) to 100 (solid). */
+    static final String DOCK_FILL_KEY = "dock_fill";
+    int dockFill;
+
+    /** The dock is a column at the side of the screen. */
+    boolean dockVertical() {
+        return singleRow && ("left".equals(dockPosition) || "right".equals(dockPosition));
+    }
     /** A "Launcher settings" tile as the last app (config.xml launcher_settings_tile). */
     boolean launcherSettingsTile;
     /** Background colour behind everything, #RRGGBB; black unless a theme says otherwise. */
@@ -706,6 +720,10 @@ final class Config {
         clockFormat = choices.getString(CLOCK_FORMAT_KEY, clockFormat);
         alwaysShowNames = choices.getBoolean(NAMES_KEY, alwaysShowNames);
         singleRow = choices.getBoolean(FIXED_DOCK_KEY, singleRow);
+        String dockPosition = choices.getString(DOCK_POSITION_KEY, "bottom");
+        // A mirrored grid (Hebrew) keeps the dock at the bottom: the other places are laid out left to right.
+        if (!Arrays.asList(DOCK_POSITIONS).contains(dockPosition) || res.getBoolean(R.bool.rtl_app_grid)) dockPosition = "bottom";
+        if (!"bottom".equals(dockPosition)) singleRow = true;
         String wallpaperOrder = json == null ? WallpaperRotation.ORDER_SHUFFLE
                 : string(json, "wallpaper_order", WallpaperRotation.ORDER_SHUFFLE);
         // An unknown order must not silently change how an existing collection rotates.
@@ -753,6 +771,9 @@ final class Config {
         if (json != null) style = string(json, TILE_STYLE_KEY, style);
         style = choices.getString(TILE_STYLE_KEY, style);
         built.tileStyle = Arrays.asList(TILE_STYLES).contains(style) ? style : "default";
+        built.dockPosition = built.singleRow ? dockPosition : "bottom";
+        built.dockFill = Math.max(0, Math.min(100, choices.getInt(DOCK_FILL_KEY, 0)));
+        built.appPreview = built.cinematicHome && cinematicArt > 0 && "preview".equals(choices.getString(BACKDROP_KEY, "app"));
         built.launcherSettingsTile = json == null ? res.getBoolean(R.bool.launcher_settings_tile)
                 : bool(json, "launcher_settings_tile", res.getBoolean(R.bool.launcher_settings_tile));
         return built;
@@ -799,12 +820,14 @@ final class Config {
             SharedPreferences.Editor editor = choices.edit();
             if (!"absent".equals(token)) editor.remove("columns").remove("animations")
                     .remove("advanced_effects").remove(ROWS_BELOW_DOCK_KEY).remove(WALLPAPER_CHOICE_KEY)
-                    .remove(DOCK_OPACITY_KEY).remove(CLOCK_FORMAT_KEY).remove(TILE_STYLE_KEY).remove(NAMES_KEY).remove(FIXED_DOCK_KEY).remove(BACKDROP_KEY);
+                    .remove(DOCK_OPACITY_KEY).remove(CLOCK_FORMAT_KEY).remove(TILE_STYLE_KEY).remove(NAMES_KEY).remove(FIXED_DOCK_KEY).remove(BACKDROP_KEY)
+                    .remove(DOCK_POSITION_KEY).remove(DOCK_FILL_KEY);
             editor.putString(THEME_SIGNATURE_KEY, signature).commit();
         } else if (!seen.equals(signature)) {
             choices.edit().remove("columns").remove("animations").remove("advanced_effects")
                     .remove(ROWS_BELOW_DOCK_KEY).remove(WALLPAPER_CHOICE_KEY).remove(DOCK_OPACITY_KEY)
-                    .remove(CLOCK_FORMAT_KEY).remove(TILE_STYLE_KEY).remove(NAMES_KEY).remove(FIXED_DOCK_KEY).remove(BACKDROP_KEY).putString(THEME_SIGNATURE_KEY, signature).commit();
+                    .remove(CLOCK_FORMAT_KEY).remove(TILE_STYLE_KEY).remove(NAMES_KEY).remove(FIXED_DOCK_KEY).remove(BACKDROP_KEY)
+                    .remove(DOCK_POSITION_KEY).remove(DOCK_FILL_KEY).putString(THEME_SIGNATURE_KEY, signature).commit();
         }
     }
 

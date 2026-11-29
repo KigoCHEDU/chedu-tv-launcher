@@ -81,8 +81,11 @@ public class AppAdapter extends RecyclerView.Adapter<RecyclerView.ViewHolder> {
         /** uniform_tiles card fill, top and bottom colour; null until sampled from the icon. */
         int[] backdrop;
         /** The app's full banner for the shelf backdrop when the tile itself draws only the icon; loaded on first focus. */
-        Drawable art;
-        boolean artLoaded;
+        volatile Drawable art;
+        volatile boolean artLoaded;
+        /** The artwork redrawn for the tinted, clear or dark icon style; null until first shown. */
+        Drawable styled;
+        boolean styling;
 
         Entry(String label, ComponentName component, Drawable banner, Drawable icon) {
             this(APP, label, component, banner, icon, null, 0);
@@ -118,6 +121,20 @@ public class AppAdapter extends RecyclerView.Adapter<RecyclerView.ViewHolder> {
 
     static int tileHeightPx(int tileWidthPx) {
         return Math.round(tileWidthPx * DESIGN_H_DP / DESIGN_W_DP);
+    }
+
+    /** A side dock's room above its first and below its last tile. */
+    static final float SIDE_EXTRA_DP = 44, SIDE_TOP_DP = 12, SIDE_BOTTOM_DP = 26;
+
+    /** One tile's share of a side dock's height. */
+    static int sideCellPx(int gridHeightPx, int count, float density) {
+        return Math.max(1, (int) ((gridHeightPx - (SIDE_TOP_DP + SIDE_BOTTOM_DP) * density) / Math.max(1, count)));
+    }
+
+    /** Tile width in a side dock: as tall as its cell allows with the focus zoom, at most 84dp high. */
+    static int sideTileWidthPx(int cellPx, float density) {
+        float h = Math.max(20 * density, Math.min(84 * density, (cellPx - 8 * density) / FOCUS_SCALE));
+        return Math.round(h * DESIGN_W_DP / DESIGN_H_DP);
     }
 
     /** Height of one grid item: the tile, the name label under it and the item's own padding. */
@@ -189,6 +206,10 @@ public class AppAdapter extends RecyclerView.Adapter<RecyclerView.ViewHolder> {
     private final boolean dockRow;
     /** config single_row: tiles sit in one sideways row, each as wide as a grid column would be. */
     private final boolean singleRow;
+    /** The dock is a column at the side: every tile is sized from the grid's height. */
+    private final boolean dockVertical;
+    /** How frosted the glass is, 0 to 100 (Launcher settings). */
+    private final int glassLevel;
     /** config always_show_names: the alpha of an unfocused tile's name (0 hides it). */
     private final float restNameAlpha;
     /** cinematic_home: only then does a launch record the last-opened app the shelf uses. */
@@ -226,28 +247,41 @@ public class AppAdapter extends RecyclerView.Adapter<RecyclerView.ViewHolder> {
     private final String tileStyle;
     /** A "Launcher settings" tile as the last app. */
     private final boolean launcherSettingsTile;
-    private static final android.graphics.ColorMatrixColorFilter CLEAR_ICON_FILTER;
-    static {
-        android.graphics.ColorMatrix m = new android.graphics.ColorMatrix();
-        m.setSaturation(0f);
-        // Lift the grey toward white, as iOS's clear icons read as light etched glass.
-        android.graphics.ColorMatrix lift = new android.graphics.ColorMatrix(new float[]{
-                0.55f, 0, 0, 0, 115,
-                0, 0.55f, 0, 0, 115,
-                0, 0, 0.55f, 0, 115,
-                0, 0, 0, 0.92f, 0});
-        m.postConcat(lift);
-        CLEAR_ICON_FILTER = new android.graphics.ColorMatrixColorFilter(m);
+
+    private static final java.util.concurrent.ExecutorService ART = java.util.concurrent.Executors.newSingleThreadExecutor(r -> {
+        Thread t = new Thread(r, "tile-art");
+        t.setPriority(Thread.MIN_PRIORITY);
+        t.setDaemon(true);
+        return t;
+    });
+    private final Map<String, Drawable> styledTiles = new HashMap<>();
+    private final android.os.Handler main = new android.os.Handler(android.os.Looper.getMainLooper());
+
+    /** Redraws a tile's artwork for the icon style off the UI thread, then shows it. Kept, so a rebuild shows it at once. */
+    private void restyle(Entry e, int accent) {
+        final String key = e.component.flattenToString();
+        e.styled = styledTiles.get(key);
+        if (e.styled != null || e.styling) return;
+        e.styling = true;
+        ART.execute(() -> {
+            Drawable art = artworkOf(e);
+            Drawable done = new android.graphics.drawable.BitmapDrawable(ctx.getResources(),
+                    StyledArt.make(art != null ? art : e.icon, e.label, tileStyle, accent, glassLevel));
+            main.post(() -> {
+                styledTiles.put(key, done);
+                e.styled = done;
+                int at = items.indexOf(e);
+                if (at >= 0) notifyItemChanged(at);
+            });
+        });
     }
 
-    /** The card fill for the clear and dark looks: a translucent or graphite slab with a fine light rim. */
-    private Drawable glassCard(boolean clear, int widthPx) {
+    /** Only a fine rim: a restyled tile's artwork fills the card. */
+    private Drawable styledCard(int widthPx) {
         float density = ctx.getResources().getDisplayMetrics().density;
-        GradientDrawable g = new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM, clear
-                ? new int[]{0x40FFFFFF, 0x1AFFFFFF}
-                : new int[]{0xF02C2C2E, 0xF01C1C1E});
+        GradientDrawable g = new GradientDrawable();
         g.setCornerRadius(cornerRadius(widthPx, density));
-        g.setStroke(Math.max(1, Math.round(density)), clear ? 0x66FFFFFF : 0x33FFFFFF);
+        g.setStroke(Math.max(1, Math.round(density)), StyledArt.rim(tileStyle));
         return g;
     }
     /** Packages drawn from their icon and name even when they have a banner (config.xml icon_tiles). */
@@ -273,6 +307,8 @@ public class AppAdapter extends RecyclerView.Adapter<RecyclerView.ViewHolder> {
         this.dockTitle = cfg.dockTitle;
         this.dockRow = cfg.dockRow;
         this.singleRow = cfg.singleRow;
+        this.dockVertical = cfg.dockVertical();
+        this.glassLevel = cfg.dockFill;
         this.restNameAlpha = cfg.alwaysShowNames ? 0.75f : 0f;
         this.cinematic = cfg.cinematicHome;
         this.launchActions = cfg.launchActions;
@@ -281,7 +317,7 @@ public class AppAdapter extends RecyclerView.Adapter<RecyclerView.ViewHolder> {
         this.appLabels = cfg.appLabels;
         this.appBanners = cfg.appBanners;
         String style = cfg.tileStyle;
-        if ("default".equals(style) && cfg.uniformTiles) style = "tinted";
+        if ("default".equals(style) && cfg.uniformTiles) style = "uniform";
         this.tileStyle = style;
         this.uniformTiles = !"default".equals(style);
         // Tiles keep their identity across reload(), so a focused tile stays on its app instead of
@@ -433,6 +469,7 @@ public class AppAdapter extends RecyclerView.Adapter<RecyclerView.ViewHolder> {
     /** Lets go of every tile and its artwork (Home is in the background and memory is short). */
     void clear() {
         items.clear();
+        styledTiles.clear();
         notifyDataSetChanged();
     }
 
@@ -456,7 +493,10 @@ public class AppAdapter extends RecyclerView.Adapter<RecyclerView.ViewHolder> {
         float density = parent.getResources().getDisplayMetrics().density;
         int width = parent.getWidth() > 0 ? parent.getWidth() : parent.getMeasuredWidth();
         int inner = width - parent.getPaddingLeft() - parent.getPaddingRight();
-        int w = tileWidthPx(inner, parent.getHeight(), dockSize, rowsBelowDock, dockTitle, dockRow, density), h = tileHeightPx(w);
+        int cell = dockVertical ? sideCellPx(parent.getHeight(), dockSize, density) : 0;
+        int w = dockVertical ? sideTileWidthPx(cell, density)
+                : tileWidthPx(inner, parent.getHeight(), dockSize, singleRow ? 0 : rowsBelowDock, dockTitle, dockRow, density);
+        int h = tileHeightPx(w);
         View card = v.findViewById(R.id.card);
         ViewGroup.LayoutParams cardLp = card.getLayoutParams();
         cardLp.width = w;
@@ -474,7 +514,13 @@ public class AppAdapter extends RecyclerView.Adapter<RecyclerView.ViewHolder> {
         }
         name.setLayoutParams(nameLp);
         // A sideways row would stretch a match_parent item across the whole screen: give it a grid column's width.
-        if (singleRow) v.getLayoutParams().width = inner / dockSize;
+        if (dockVertical) {
+            // One column of a grid that runs sideways: as high as its span, as wide as the dock.
+            v.getLayoutParams().height = ViewGroup.LayoutParams.MATCH_PARENT;
+            v.getLayoutParams().width = w + Math.round(SIDE_EXTRA_DP * density);
+            v.setPadding(0, (cell - h) / 2, 0, 0);
+            nameLp.height = 0;   // no room for names between the tiles
+        }
         if (uniformTiles) {
             // tvOS-style tile: a large centred mark, no caption inside the card.
             View icon = v.findViewById(R.id.icon);
@@ -531,20 +577,21 @@ public class AppAdapter extends RecyclerView.Adapter<RecyclerView.ViewHolder> {
         h.banner.setScaleY(focused && advancedEffects ? 1.035f : 1f);
         // A fully opaque banner covers the whole card (centerCrop), so the card's own fill under it is drawn for
         // nothing on every frame; keep it under banners with transparent parts and under icon tiles.
+        boolean restyled = uniformTiles && !"uniform".equals(tileStyle);
         h.card.setBackground(e.banner != null && e.banner.getOpacity() == PixelFormat.OPAQUE ? null : h.cardBackground);
         if (uniformTiles && e.banner == null) {
-            if ("clear".equals(tileStyle) || "dark".equals(tileStyle)) {
-                h.card.setBackground(glassCard("clear".equals(tileStyle), h.card.getLayoutParams().width > 0
-                        ? h.card.getLayoutParams().width : h.card.getWidth()));
+            if (restyled) {
+                if (e.styled == null) restyle(e, ambientColorAt(position));
+                h.card.setBackground(styledCard(h.card.getLayoutParams().width));
             } else {
                 if (e.backdrop == null) e.backdrop = backdrop(e.icon, ambientColorAt(position));
                 h.card.setBackground(new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM, e.backdrop));
             }
         }
-        h.icon.setColorFilter("clear".equals(tileStyle) && e.banner == null ? CLEAR_ICON_FILTER : null);
-        if (e.banner != null) {
+        Drawable wide = e.banner != null ? e.banner : restyled ? e.styled : null;
+        if (wide != null) {
             h.icon.setImageDrawable(null);
-            h.banner.setImageDrawable(e.banner);
+            h.banner.setImageDrawable(wide);
             h.banner.setVisibility(View.VISIBLE);
             h.icon.setVisibility(View.GONE);
             h.label.setVisibility(View.GONE);
@@ -718,14 +765,20 @@ public class AppAdapter extends RecyclerView.Adapter<RecyclerView.ViewHolder> {
 
     /** The tile's artwork, its banner or else its icon, for the cinematic shelf's backdrop (HeroArt). */
     Drawable artworkAt(int position) {
-        if (position < 0 || position >= items.size()) return null;
-        Entry e = items.get(position);
-        if (e.kind == Entry.HOME_SETTINGS) return null;
+        return artworkOf(entryAt(position));
+    }
+
+    Entry entryAt(int position) {
+        return position < 0 || position >= items.size() ? null : items.get(position);
+    }
+
+    /** Safe off the UI thread: it only reads the entry and, the first time, the app's banner. */
+    Drawable artworkOf(Entry e) {
+        if (e == null || e.kind == Entry.HOME_SETTINGS) return null;
         if (e.banner != null) return e.banner;
         // Icon tiles (tile_style tinted/clear/dark) never load the banner; fetch it once for the backdrop so the
         // shelf shows the app's real artwork and colours, not a blur of its small icon.
         if (!e.artLoaded && e.kind == Entry.APP) {
-            e.artLoaded = true;
             PackageManager pm = ctx.getPackageManager();
             try {
                 e.art = pm.getActivityBanner(e.component);
@@ -737,6 +790,7 @@ public class AppAdapter extends RecyclerView.Adapter<RecyclerView.ViewHolder> {
                 } catch (PackageManager.NameNotFoundException | RuntimeException ignored) {
                 }
             }
+            e.artLoaded = true;
         }
         return e.art != null ? e.art : e.icon;
     }
@@ -762,7 +816,7 @@ public class AppAdapter extends RecyclerView.Adapter<RecyclerView.ViewHolder> {
      * The colour covering most of an icon, for a card that should read as that app: a small saturated badge
      * (a red "new" corner on a blue icon) must not win, as it can with {@link #vividColor}. Grey if none.
      */
-    private static int dominantColor(Drawable live) {
+    static int dominantColor(Drawable live) {
         if (live == null) return 0xFF6E6E73;
         Drawable d = live.getConstantState() != null ? live.getConstantState().newDrawable().mutate() : live;
         Rect saved = new Rect(d.getBounds());
