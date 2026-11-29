@@ -16,6 +16,16 @@ provides the safe TV clean-up this repository includes. The original project's p
 - **Quick menus:** Inputs, Connections (Wi-Fi, Ethernet, Bluetooth) and the TV's main settings pages.
 - **Simple settings:** Apps, Dock, Appearance, Motion, and Home and system, with a live preview for most options.
 
+## Screenshots
+
+From a real TV, with some apps blurred for privacy.
+
+| Frosted dock and Clear icons | Dock on the left |
+|---|---|
+| ![Home screen with a frosted glass dock at the bottom and colourless Clear icons](docs/images/chedu/home-clear-icons.jpg) | ![Home screen with the dock as a column on the left](docs/images/chedu/dock-left.jpg) |
+| **Settings** | **Choosing a wallpaper** |
+| ![Launcher settings menu: Apps, Dock, Appearance, Motion, Home and system](docs/images/chedu/settings.jpg) | ![Wheel of wallpapers with the selected one shown behind it](docs/images/chedu/wallpapers.jpg) |
+
 ## Using it
 
 | Press | To |
