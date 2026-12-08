@@ -378,6 +378,8 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
     /** fill_dock false: how many dock slots held an app when reorder mode started. */
     private int dockedAtStart;
     private View btnReorder;
+    /** The KigoCHEDU logo beside Settings; OK on it opens the About panel. */
+    private ImageView btnLogo;
     /** dock_apps as loaded (config.xml or a theme): a saved Order only applies while these are unchanged. */
     private List<String> dockApps;
     /** fill_dock false: the dock can have empty slots, which reorder mode leaves out and restores afterwards. */
@@ -948,6 +950,7 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
             showSettingsMenu();
             return true;
         });
+        addLogoButton();
 
         // Keep focus on the top bar at its ends and at the top: Android's focus finder would otherwise
         // jump to a tile far below when there is nothing in that direction.
@@ -961,8 +964,8 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
                 return true;
             }
             int firstButton = btnInputs.getVisibility() == View.VISIBLE ? R.id.btnInputs : firstTopButton().getId();
-            int leftButton = rtlMenuBar ? R.id.btnSettings : firstButton;
-            int rightButton = rtlMenuBar ? firstButton : R.id.btnSettings;
+            int leftButton = rtlMenuBar ? btnLogo.getId() : firstButton;
+            int rightButton = rtlMenuBar ? firstButton : btnLogo.getId();
             if (keyCode == KeyEvent.KEYCODE_DPAD_LEFT) return v.getId() == leftButton;
             return keyCode == KeyEvent.KEYCODE_DPAD_RIGHT && v.getId() == rightButton;
         };
@@ -972,9 +975,10 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
         btnSettings.setOnKeyListener(pillKeys);
         btnReorder.setOnKeyListener(pillKeys);
         btnLibraryTop.setOnKeyListener(pillKeys);
+        btnLogo.setOnKeyListener(pillKeys);
         for (View button : topAppButtons) button.setOnKeyListener(pillKeys);
         if (advancedEffects) {
-            List<View> pills = new ArrayList<>(Arrays.asList(btnInputs, btnWifi, btnVpn, btnReorder, btnLibraryTop, btnSettings));
+            List<View> pills = new ArrayList<>(Arrays.asList(btnInputs, btnWifi, btnVpn, btnReorder, btnLibraryTop, btnLogo, btnSettings));
             pills.addAll(topAppButtons);
             for (View button : pills) {
                 button.setOnFocusChangeListener((view, focused) -> view.animate()
@@ -2718,10 +2722,9 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
     // ---- navigation ------------------------------------------------------------------------------
 
     /**
-     * A fixed dock's lines follow the remote: the key says which way the apps slide. Up slides the line up and brings
-     * the next one in from below, Down slides it back; Left and Right move along the line and, at its end, on to the
-     * next or previous line. A side dock is the same turned on its side. Up on the last line, or held, goes to the
-     * header's buttons.
+     * A fixed dock's lines follow the remote: Up goes back to the previous line, Down on to the next one; Left and
+     * Right move along the line and, at its end, on to the next or previous line. A side dock is the same turned on
+     * its side. Up on the first line, or held, goes to the header's buttons.
      */
     private boolean moveInFixedDock(int position, int keyCode) {
         int last = adapter.focusablePosition(adapter.appCount() - 1);
@@ -2743,13 +2746,14 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
             else if (left) target = lastLine ? position : Math.min(position + COLUMNS, last);
             else target = position - COLUMNS;
         } else if (up) {
-            if (lastLine) {
+            if (position < COLUMNS) {
                 firstTopButton().requestFocus();
                 return true;
             }
-            target = Math.min(position + COLUMNS, last);
-        } else if (down) {
             target = position - COLUMNS;
+        } else if (down) {
+            if (lastLine) return true;
+            target = Math.min(position + COLUMNS, last);
         } else {
             target = position + (left != rtlAppGrid ? -1 : 1);
         }
@@ -3464,6 +3468,116 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
     }
 
     /** The Settings button: a clear glass dropdown with the TV settings' main pages, then Launcher settings. */
+    /**
+     * The KigoCHEDU logo, in the top bar's corner after Settings: a round glass pill the size of the icon pills
+     * before it, white while focused like them. OK opens the About panel.
+     */
+    private void addLogoButton() {
+        LinearLayout bar = findViewById(R.id.topButtons);
+        btnLogo = new ImageView(this);
+        btnLogo.setId(View.generateViewId());
+        btnLogo.setImageResource(R.drawable.kigochedu_logo);
+        btnLogo.setScaleType(ImageView.ScaleType.FIT_CENTER);
+        btnLogo.setContentDescription(getString(R.string.about_logo));
+        btnLogo.setFocusable(true);
+        btnLogo.setNextFocusDownId(R.id.grid);
+        // A 34dp circle like the icon pills; 3dp padding leaves 28dp, the picture's 56 px at density 2: drawn 1:1.
+        int pad = Math.round(3 * density);
+        btnLogo.setPadding(pad, pad, pad, pad);
+        btnLogo.setBackgroundResource(R.drawable.pill_bg);   // frostTopButtons swaps in the pills' glass
+        btnLogo.setOnClickListener(v -> showAbout());
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(Math.round(34 * density), Math.round(34 * density));
+        lp.setMarginStart(Math.round(8 * density));
+        // The bar's last button, in the corner after Settings (pillKeys treats it as the bar's end).
+        int settings = bar.indexOfChild(findViewById(R.id.btnSettings));
+        boolean rtl = getResources().getBoolean(R.bool.rtl_menu_bar);
+        bar.addView(btnLogo, rtl ? settings : settings + 1, lp);
+    }
+
+    /**
+     * About: the logo, the launcher's name and version, who made it, and the credits, in the glass dropdown. The text
+     * sits in a scroll area capped to the room under the button, so the panel and its Close row always fit on screen;
+     * only when it is capped does the area take focus, for Up/Down to scroll it.
+     */
+    private void showAbout() {
+        View panel = getLayoutInflater().inflate(R.layout.popup_inputs, root, false);
+        LinearLayout rows = panel.findViewById(R.id.rows);
+        int width = (int) (560 * density);
+        PopupWindow popup = glassPopup(panel, width);
+        int ink = ((TextView) btnInputs).getTextColors().getDefaultColor();   // the pills' unfocused text colour
+        int side = Math.round(14 * density);
+
+        android.widget.ScrollView scroll = new android.widget.ScrollView(this);
+        scroll.setVerticalScrollBarEnabled(false);
+        scroll.setFocusable(false);
+        LinearLayout body = new LinearLayout(this);
+        body.setOrientation(LinearLayout.VERTICAL);
+        scroll.addView(body, new ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT));
+        rows.addView(scroll, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        ImageView logo = new ImageView(this);
+        logo.setImageResource(R.drawable.kigochedu_logo_large);
+        logo.setAdjustViewBounds(true);
+        logo.setScaleType(ImageView.ScaleType.FIT_CENTER);
+        LinearLayout.LayoutParams logoLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, Math.round(72 * density));
+        logoLp.gravity = Gravity.CENTER_HORIZONTAL;
+        logoLp.topMargin = Math.round(4 * density);
+        body.addView(logo, logoLp);
+
+        String version = "";
+        try {
+            version = getPackageManager().getPackageInfo(getPackageName(), 0).versionName;
+        } catch (android.content.pm.PackageManager.NameNotFoundException ignored) {
+        }
+        aboutText(body, getString(R.string.app_name), 20, ink, R.string.font_medium, Gravity.CENTER, side);
+        aboutText(body, getString(R.string.about_version, version), 12, ink & 0xB3FFFFFF, R.string.font_regular,
+                Gravity.CENTER, side);
+        aboutText(body, getString(R.string.about_creator), 15, ink, R.string.font_medium, Gravity.CENTER, side)
+                .setPadding(side, Math.round(6 * density), side, 0);
+        aboutText(body, getString(R.string.about_tagline), 12, ink & 0xD9FFFFFF, R.string.font_regular,
+                Gravity.CENTER, side).setPadding(side, Math.round(2 * density), side, 0);
+        addSeparator(body);
+        aboutText(body, getString(R.string.about_credits_title), 14, ink, R.string.font_medium, Gravity.START, side);
+        aboutText(body, getString(R.string.about_credits), 12, ink & 0xCCFFFFFF, R.string.font_regular,
+                Gravity.START, side).setLineSpacing(2 * density, 1f);
+        aboutText(body, getString(R.string.about_privacy), 12, ink & 0xCCFFFFFF, R.string.font_regular,
+                Gravity.START, side).setPadding(side, Math.round(6 * density), side, 0);
+        addSeparator(rows);
+        View close = addInputRow(rows, popup, R.drawable.ic_close, getString(R.string.about_close), -1, () -> { });
+
+        // Room under the button: the window's height, less the button's bottom, dropIn's 10dp gap and a 16dp margin.
+        int[] at = new int[2];
+        btnLogo.getLocationInWindow(at);
+        int room = root.getHeight() - (at[1] + btnLogo.getHeight()) - Math.round(26 * density);
+        panel.measure(View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.UNSPECIFIED);
+        int over = panel.getMeasuredHeight() - room;
+        if (room > 0 && over > 0) {
+            scroll.getLayoutParams().height = Math.max(Math.round(80 * density), scroll.getMeasuredHeight() - over);
+            scroll.setFocusable(true);
+        }
+
+        dropIn(popup, panel, btnLogo, getResources().getBoolean(R.bool.rtl_menu_bar) ? Gravity.START : Gravity.END);
+        close.requestFocus();
+    }
+
+    private TextView aboutText(LinearLayout rows, CharSequence text, int sp, int color, int font, int gravity, int side) {
+        TextView t = new TextView(this);
+        t.setText(text);
+        t.setTextSize(TypedValue.COMPLEX_UNIT_SP, sp);
+        t.setTextColor(color);
+        t.setTypeface(UiFont.get(this, font));
+        t.setGravity(gravity);
+        t.setPadding(side, Math.round(2 * density), side, 0);
+        t.setFocusable(false);
+        rows.addView(t, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT));
+        return t;
+    }
+
     private void showTvSettingsMenu() {
         View anchor = findViewById(R.id.btnSettings);
         View panel = getLayoutInflater().inflate(R.layout.popup_inputs, root, false);

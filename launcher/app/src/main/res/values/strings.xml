@@ -71,6 +71,15 @@
     <string name="tvs_privacy" translatable="false">Privacy</string>
     <string name="tvs_accessibility" translatable="false">Accessibility</string>
     <string name="tvs_system" translatable="false">System</string>
+    <!-- The KigoCHEDU logo in the top bar and the About panel it opens. -->
+    <string name="about_logo" translatable="false">About CHEDU TV Launcher</string>
+    <string name="about_version" translatable="false">Version %1$s</string>
+    <string name="about_tagline" translatable="false">A clean, ad-free home screen for Google TV and Android TV, with a clear glass look.</string>
+    <string name="about_creator" translatable="false">Designed and created by KigoCHEDU</string>
+    <string name="about_credits_title" translatable="false">Credits</string>
+    <string name="about_credits" translatable="false">Built on CleanYourTV by Gathin (MIT licence)\nOutfit font by The Outfit Project Authors (SIL Open Font License 1.1)\nHalloween pictures from Microsoft Fluent Emoji (MIT)</string>
+    <string name="about_privacy" translatable="false">Nothing on this TV was uninstalled. The launcher sends no data anywhere; only the optional App preview goes online.</string>
+    <string name="about_close" translatable="false">Close</string>
     <string name="dock_mode_label" translatable="false">Dock</string>
     <string name="dock_mode_fixed" translatable="false">Fixed at bottom</string>
     <string name="dock_mode_scroll" translatable="false">Apps scroll up</string>
