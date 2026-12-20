@@ -379,7 +379,7 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
     private int dockedAtStart;
     private View btnReorder;
     /** The KigoCHEDU logo beside Settings; OK on it opens the About panel. */
-    private ImageView btnLogo;
+    private TextView btnLogo;
     /** dock_apps as loaded (config.xml or a theme): a saved Order only applies while these are unchanged. */
     private List<String> dockApps;
     /** fill_dock false: the dock can have empty slots, which reorder mode leaves out and restores afterwards. */
@@ -3469,29 +3469,59 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
     }
 
     /**
-     * The KigoCHEDU logo, in the top bar's corner after Settings: a round glass pill the size of the icon pills
-     * before it, white while focused like them. OK opens the About panel.
+     * The KigoCHEDU name, in the top bar's corner after Settings: "Kigo" light and "CHEDU" medium in the launcher's own
+     * font, so it can be read from across the room. A glass pill as tall as the icon pills before it, the text in their
+     * ink, and the brand blue on the white pill while focused. OK opens the About panel, which shows the whole logo.
      */
     private void addLogoButton() {
         LinearLayout bar = findViewById(R.id.topButtons);
-        btnLogo = new ImageView(this);
+        btnLogo = new TextView(this);
         btnLogo.setId(View.generateViewId());
-        btnLogo.setImageResource(R.drawable.kigochedu_logo);
-        btnLogo.setScaleType(ImageView.ScaleType.FIT_CENTER);
+        SpannableString name = new SpannableString("KigoCHEDU");
+        name.setSpan(new FontSpan(UiFont.get(this, R.string.font_medium)), 4, 9, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        btnLogo.setText(name);
+        btnLogo.setTypeface(UiFont.get(this, R.string.font_light));
+        btnLogo.setTextSize(TypedValue.COMPLEX_UNIT_SP, 17);
+        btnLogo.setIncludeFontPadding(false);
+        btnLogo.setSingleLine(true);
+        btnLogo.setGravity(Gravity.CENTER);
+        int ink = ((TextView) btnInputs).getTextColors().getDefaultColor();
+        btnLogo.setTextColor(new ColorStateList(
+                new int[][]{{android.R.attr.state_focused}, {}}, new int[]{0xFF1478DC, ink}));
         btnLogo.setContentDescription(getString(R.string.about_logo));
         btnLogo.setFocusable(true);
         btnLogo.setNextFocusDownId(R.id.grid);
-        // A 34dp circle like the icon pills; 3dp padding leaves 28dp, the picture's 56 px at density 2: drawn 1:1.
-        int pad = Math.round(3 * density);
-        btnLogo.setPadding(pad, pad, pad, pad);
+        // 34dp tall like the icon pills, the name centred with 16dp either side.
+        int side = Math.round(16 * density);
+        btnLogo.setPadding(side, 0, side, 0);
         btnLogo.setBackgroundResource(R.drawable.pill_bg);   // frostTopButtons swaps in the pills' glass
         btnLogo.setOnClickListener(v -> showAbout());
-        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(Math.round(34 * density), Math.round(34 * density));
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT,
+                Math.round(34 * density));
         lp.setMarginStart(Math.round(8 * density));
         // The bar's last button, in the corner after Settings (pillKeys treats it as the bar's end).
         int settings = bar.indexOfChild(findViewById(R.id.btnSettings));
         boolean rtl = getResources().getBoolean(R.bool.rtl_menu_bar);
         bar.addView(btnLogo, rtl ? settings : settings + 1, lp);
+    }
+
+    /** Draws its text in one typeface: the bold half of the KigoCHEDU name (TypefaceSpan(Typeface) needs Android 9). */
+    private static final class FontSpan extends android.text.style.MetricAffectingSpan {
+        private final android.graphics.Typeface face;
+
+        FontSpan(android.graphics.Typeface face) {
+            this.face = face;
+        }
+
+        @Override
+        public void updateDrawState(TextPaint paint) {
+            paint.setTypeface(face);
+        }
+
+        @Override
+        public void updateMeasureState(TextPaint paint) {
+            paint.setTypeface(face);
+        }
     }
 
     /**
