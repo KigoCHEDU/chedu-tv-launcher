@@ -6,8 +6,8 @@ tested TV lists) is the original [CleanYourTV](https://github.com/Gathin23/clean
 
 ## What is different
 
-- **Fixed dock:** one line of apps that follows the remote: Up slides it up to the next line, Down slides it back, and
-  Left / Right carry on to the next or previous line at its ends. Up on the last line, or held, goes to the buttons.
+- **Fixed dock:** one line of apps at a time: Down goes on to the next line, Up back to the previous one, and
+  Left / Right carry on to the next or previous line at its ends. Up on the first line, or held, goes to the buttons.
 - **App backdrop:** the selected app's own artwork fills the screen above the row, unblurred, for every app.
   Or a **custom wallpaper**: the TV's wallpaper collection, a picture on the TV (Downloads, USB), or one found on
   Google Images / Google Drive in the TV's browser.

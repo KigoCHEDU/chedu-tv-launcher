@@ -31,12 +31,13 @@ From a real TV, with some apps blurred for privacy.
 | Press | To |
 |---|---|
 | Left / Right | Move along the line of apps, and on to the next or previous line at its ends |
-| Up / Down | Slide up to the next line, or back down |
-| Hold Up, or Up on the last line | Reach Inputs, Connections and Settings |
+| Down / Up | Go on to the next line of apps, or back to the previous one |
+| Hold Up, or Up on the first line | Reach Inputs, Connections, Settings and About |
 | OK | Open the app |
 | Hold OK | Move it, check for an update, uninstall it, or see its app info |
 
-With the dock on the left or right, Up and Down move between apps, and Left and Right change the column.
+With the dock on the left or right, Up and Down move between apps, Right goes on to the next column and Left back to
+the previous one.
 
 Launcher settings are under **Settings**. Press **Save** or **Home** to keep your changes; **Back** asks first.
 

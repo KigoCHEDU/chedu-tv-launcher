@@ -131,6 +131,8 @@
             android:fontFamily="@string/font_light"
             android:letterSpacing="-0.02"
             android:includeFontPadding="false"
+            android:maxWidth="760dp"
+            android:ellipsize="end"
             android:singleLine="true" />
 
         <!-- Cinematic shelf only: when the app was last opened, and the dock position dots. -->
@@ -140,6 +142,8 @@
             android:layout_height="wrap_content"
             android:layout_marginStart="4dp"
             android:layout_marginTop="12dp"
+            android:maxWidth="600dp"
+            android:ellipsize="end"
             android:singleLine="true"
             android:textColor="#B3FFFFFF"
             android:textSize="15sp"

@@ -2724,7 +2724,8 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
     /**
      * A fixed dock's lines follow the remote: Up goes back to the previous line, Down on to the next one; Left and
      * Right move along the line and, at its end, on to the next or previous line. A side dock is the same turned on
-     * its side. Up on the first line, or held, goes to the header's buttons.
+     * its side: Up and Down move along the column, Left goes back to the previous column and Right on to the next.
+     * Up on the first line, or held, goes to the header's buttons.
      */
     private boolean moveInFixedDock(int position, int keyCode) {
         int last = adapter.focusablePosition(adapter.appCount() - 1);
@@ -2743,8 +2744,8 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
             }
             if (up) target = position - 1;
             else if (down) target = position + 1;
-            else if (left) target = lastLine ? position : Math.min(position + COLUMNS, last);
-            else target = position - COLUMNS;
+            else if (left) target = position - COLUMNS;
+            else target = lastLine ? position : Math.min(position + COLUMNS, last);
         } else if (up) {
             if (position < COLUMNS) {
                 firstTopButton().requestFocus();
@@ -3467,7 +3468,6 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
         open(i != null ? i : systemIntent(Settings.ACTION_WIFI_SETTINGS));
     }
 
-    /** The Settings button: a clear glass dropdown with the TV settings' main pages, then Launcher settings. */
     /**
      * The KigoCHEDU logo, in the top bar's corner after Settings: a round glass pill the size of the icon pills
      * before it, white while focused like them. OK opens the About panel.
@@ -3578,6 +3578,7 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
         return t;
     }
 
+    /** The Settings button: a clear glass dropdown with the TV settings' main pages, then Launcher settings. */
     private void showTvSettingsMenu() {
         View anchor = findViewById(R.id.btnSettings);
         View panel = getLayoutInflater().inflate(R.layout.popup_inputs, root, false);
